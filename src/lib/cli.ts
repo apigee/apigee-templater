@@ -974,7 +974,10 @@ export class cli {
           description: t.description || undefined,
           features:
             t.features && t.features.length > 0
-              ? t.features.map((f) => path.basename(f, path.extname(f)))
+              ? t.features.map((f) => {
+                  const fName = typeof f === "string" ? f : f.name;
+                  return path.basename(fName, path.extname(fName));
+                })
               : undefined,
           parameters:
             t.parameters && t.parameters.length > 0
@@ -2815,7 +2818,8 @@ export class cli {
             let templateFeatures: Feature[] = [];
             const relDir = options.input ? path.dirname(options.input) : undefined;
             if (template.features && Array.isArray(template.features)) {
-              for (let featurePath of template.features) {
+              for (let featureEntry of template.features) {
+                const featurePath = typeof featureEntry === "string" ? featureEntry : featureEntry.name;
                 let tempFeature = await this.apigeeService.featureGet(featurePath, relDir);
                 if (tempFeature) templateFeatures.push(tempFeature);
               }
@@ -2979,23 +2983,6 @@ export class cli {
             } else {
               console.log(
                 `  ${chalk.yellow.bold("⚠")} Could not delete Template Proxy: ${chalk.cyan(tmplObj.name)}`,
-              );
-            }
-          }
-          for (let featObj of resolved.features) {
-            let del = await this.apigeeService.apigeeProxyDelete(
-              featObj.name,
-              org,
-              options.drz,
-              "Bearer " + options.token,
-            );
-            if (del) {
-              console.log(
-                `  ${chalk.green.bold("✔")} Deleted Feature Proxy: ${chalk.cyan(featObj.name)} from org ${chalk.cyan(org)}`,
-              );
-            } else {
-              console.log(
-                `  ${chalk.yellow.bold("⚠")} Could not delete Feature Proxy: ${chalk.cyan(featObj.name)}`,
               );
             }
           }
@@ -3269,7 +3256,7 @@ export class cli {
               templateDir,
             );
 
-            // Collect all proxy names from templates, proxies, and features
+            // Collect all proxy names from templates and proxies
             let allProxyNames: string[] = [];
             for (let t of resolved.templates) {
               if (t.name) allProxyNames.push(t.name);
@@ -3277,17 +3264,15 @@ export class cli {
             for (let p of resolved.proxies) {
               if (p.name) allProxyNames.push(p.name);
             }
-            for (let f of resolved.features) {
-              if (f.name) allProxyNames.push(f.name);
-            }
 
-            // 1. Convert and export templates
+            // 1. Convert and export templates (using deployment features as local overrides)
             for (let t of resolved.templates) {
               let tProxy = await this.apigeeService.templateObjectToProxy(
                 t,
                 this.converter,
                 inputParameters,
                 templateDir,
+                resolved.features,
               );
               if (tProxy) {
                 if (format === "zip") {
@@ -3317,24 +3302,6 @@ export class cli {
               } else {
                 let destPath = path.join(targetDir, `${p.name}.json`);
                 fs.writeFileSync(destPath, JSON.stringify(p, null, 2));
-              }
-            }
-
-            // 3. Convert and export features (if any)
-            for (let f of resolved.features) {
-              let fProxy = this.converter.featureToProxy(f, inputParameters);
-              if (fProxy) {
-                if (format === "zip") {
-                  let zipPath = await this.converter.proxyToApigeeZip(fProxy);
-                  let destPath = path.join(targetDir, `${fProxy.name}.zip`);
-                  if (path.resolve(zipPath) !== path.resolve(destPath)) {
-                    fs.copyFileSync(zipPath, destPath);
-                    if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
-                  }
-                } else {
-                  let destPath = path.join(targetDir, `${fProxy.name}.json`);
-                  fs.writeFileSync(destPath, JSON.stringify(fProxy, null, 2));
-                }
               }
             }
 
@@ -3636,7 +3603,7 @@ export class cli {
               );
             }
 
-            // 2. Export & deploy proxies from templates
+            // 2. Export & deploy proxies from templates (using deployment features as local overrides)
             for (let t of resolved.templates) {
               const templateName = t.name || "unnamed";
               console.log(`  Processing Template: ${chalk.cyan(templateName)}`);
@@ -3645,6 +3612,7 @@ export class cli {
                 this.converter,
                 inputParameters,
                 templateDir,
+                resolved.features,
               );
               if (tProxy) {
                 let proxySa =
@@ -3772,72 +3740,7 @@ export class cli {
               if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
             }
 
-            // 4. Export & deploy direct features
-            for (let f of resolved.features) {
-              const featName = f.name || "unnamed";
-              console.log(`  Processing Feature: ${chalk.cyan(featName)}`);
-              let fProxy = this.converter.featureToProxy(f, inputParameters);
-              let proxySa =
-                sa ||
-                this.formatServiceAccount(
-                  fProxy.serviceAccount || f.serviceAccount || "",
-                  org,
-                );
-              if (env) {
-                const saReq = this.converter.detectServiceAccountRequirements(fProxy);
-                if (saReq.required && !proxySa) {
-                  if (process.stdin.isTTY) {
-                    console.log(`\n  ${chalk.yellow.bold("⚠ Google Service Account Required:")}`);
-                    console.log(
-                      `  ${chalk.white(
-                        `Feature proxy '${fProxy.name}' requires a Service Account for Apigee X deployment:`,
-                      )}`,
-                    );
-                    for (const r of saReq.reasons) {
-                      console.log(`    ${chalk.yellow("•")} ${chalk.white(r)}`);
-                    }
-                    const answer = await inquirer.prompt([
-                      {
-                        type: "input",
-                        name: "serviceAccount",
-                        message: chalk.cyan(`Enter Google Service Account name or email for project '${org}':`),
-                        validate: (val: string) => val.trim().length > 0 || "Service Account cannot be empty",
-                      },
-                    ]);
-                    if (answer.serviceAccount) {
-                      proxySa = this.formatServiceAccount(answer.serviceAccount, org);
-                    }
-                  }
-                  if (!proxySa) {
-                    throw new Error(
-                      `Feature proxy '${fProxy.name}' requires a Google Service Account for deployment to environment '${env}' (${saReq.reasons.join(", ")}). Please specify via --sa <name-or-email>.`,
-                    );
-                  }
-                }
-              }
-              let zipPath = await this.converter.proxyToApigeeZip(fProxy);
-              let lastRev = await this.apigeeService.apigeeProxyExport(
-                fProxy.name,
-                zipPath,
-                org,
-                options.drz,
-                "Bearer " + options.token,
-              );
-              if (env && lastRev) {
-                await this.apigeeService.apigeeProxyRevisionDeploy(
-                  fProxy.name,
-                  lastRev,
-                  proxySa,
-                  env,
-                  org,
-                  options.drz,
-                  "Bearer " + options.token,
-                );
-              }
-              if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
-            }
-
-            // 5. Export products
+            // 4. Export products
             for (let prod of resolved.products) {
               console.log(`  Processing Product: ${chalk.cyan(prod.name)}`);
               this.converter.productUpdateParameters(prod, inputParameters);
@@ -3896,6 +3799,51 @@ export class cli {
                 "Bearer " + options.token,
                 existingReports,
               );
+            }
+
+            // 8. Export KVMs
+            if (deployment.kvms && deployment.kvms.length > 0) {
+              const targetEnvs: string[] = env
+                ? env.split(",").map((e: string) => e.trim()).filter(Boolean)
+                : (deployment.environments || []).filter(Boolean);
+
+              for (let kvm of deployment.kvms) {
+                const scope = kvm.type || "environment";
+                if (scope === "proxy") {
+                  console.log(`  Processing KVM: ${chalk.cyan(kvm.name)} (proxy: ${kvm.proxy})`);
+                  await this.apigeeService.apigeeKvmExport(
+                    kvm,
+                    org,
+                    options.drz,
+                    "Bearer " + options.token,
+                  );
+                } else if (scope === "organization" || scope === "org") {
+                  console.log(`  Processing KVM: ${chalk.cyan(kvm.name)} (organization)`);
+                  await this.apigeeService.apigeeKvmExport(
+                    kvm,
+                    org,
+                    options.drz,
+                    "Bearer " + options.token,
+                  );
+                } else {
+                  if (targetEnvs.length === 0) {
+                    console.log(
+                      `  ${chalk.yellow.bold("⚠")} Skipping environment KVM '${chalk.cyan(kvm.name)}': no target environment specified (use -e or deployment.environments).`,
+                    );
+                    continue;
+                  }
+                  for (const targetEnv of targetEnvs) {
+                    console.log(`  Processing KVM: ${chalk.cyan(kvm.name)} (env: ${targetEnv})`);
+                    await this.apigeeService.apigeeKvmExport(
+                      kvm,
+                      org,
+                      options.drz,
+                      "Bearer " + options.token,
+                      targetEnv,
+                    );
+                  }
+                }
+              }
             }
           }
 

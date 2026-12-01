@@ -78,7 +78,7 @@ describe("AFT Bun CLI test suite", () => {
 
     try {
       myCli.printHelp();
-      const output = logs.join("\n");
+      const output = logs.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
       expect(output).toContain("convert");
       expect(output).toContain("default command");
       expect(output).toContain("aft [convert] [options]");
@@ -1052,7 +1052,7 @@ targets:
     }
   });
 
-  it("should output type and name for proxy, feature, data collector, and report when deploying", async () => {
+  it("should output type and name for proxy, data collector, and report when deploying (and not deploy features standalone)", async () => {
     const logs: string[] = [];
     const origLog = console.log;
     const origProxyExport = myCli.apigeeService.apigeeProxyExport;
@@ -1121,7 +1121,7 @@ reports:
       ]);
 
       expect(logs.some((l) => l.includes("Processing Proxy:") && l.includes("direct-test-proxy"))).toBe(true);
-      expect(logs.some((l) => l.includes("Processing Feature:") && l.includes("direct-test-feature"))).toBe(true);
+      expect(logs.some((l) => l.includes("Processing Feature:") && l.includes("direct-test-feature"))).toBe(false);
       expect(logs.some((l) => l.includes("Processing Data Collector:") && l.includes("dc-test-collector"))).toBe(true);
       expect(logs.some((l) => l.includes("Processing Custom Report:") && l.includes("rep-test-report"))).toBe(true);
     } finally {
@@ -1246,7 +1246,7 @@ reports:
         "test-token",
       ]);
 
-      let allOutput = logs.join("\n");
+      let allOutput = logs.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
       expect(allOutput).toContain("CONFIG");
       expect(allOutput).toContain("Organization aigateway-lab8");
       expect(allOutput).toContain("Analytics Region:");
@@ -1255,8 +1255,8 @@ reports:
       expect(allOutput).toContain("PAYG");
       expect(allOutput).toContain("default-group");
       expect(allOutput).toContain("api.example.com");
-      expect(allOutput).toContain(chalk.yellow("[attached: dev]"));
-      expect(allOutput).toContain(chalk.yellow("↳ Host:"));
+      expect(allOutput).toContain("[attached: dev]");
+      expect(allOutput).toContain("↳ Host:");
 
       // Shorthand order: describe <org> --project
       logs.length = 0;
@@ -1794,7 +1794,7 @@ reports:
         nonExistentFile,
       ]);
 
-      const combined = logs.join("\n");
+      const combined = logs.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
       expect(combined).toContain("Welcome to Apigee Feature Templater");
       expect(combined).toContain("OVERVIEW");
       expect(combined).toContain("Output written to: " + nonExistentFile);
@@ -2616,7 +2616,7 @@ resources:
       expect(deletedReports).toEqual(["report-uuid-1", "report-uuid-2"]);
       expect(deletedDataCollectors).toEqual(["dc_cost_center", "dc_model_name"]);
 
-      const combined = logs.join("\n");
+      const combined = logs.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
       expect(combined).toContain("OVERVIEW");
       expect(combined).toContain("Reset Organization my-test-org");
       expect(combined).toContain("Undeployed and deleted Proxy: proxy-one");

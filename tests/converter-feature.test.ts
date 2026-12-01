@@ -764,5 +764,100 @@ describe("displayName preservation during conversion", () => {
   });
 });
 
+describe("conditional template features", () => {
+  it("should evaluate feature conditions against input parameters and template defaults", () => {
+    const converter = new ApigeeConverter();
+    const template = new Template();
+    template.name = "cond-template";
+    template.parameters = [
+      {
+        name: "environmentType",
+        displayName: "Env Type",
+        description: "",
+        maps: {},
+        examples: [],
+        default: "development",
+      },
+      {
+        name: "region",
+        displayName: "Region",
+        description: "",
+        maps: {},
+        examples: [],
+        default: "europe-west3",
+      },
+    ];
+
+    const expr = "parameters.environmentType == 'production' && parameters.region == 'europe-west3'";
+    expect(converter.evaluateFeatureCondition(expr, template, {})).toBe(false);
+    expect(
+      converter.evaluateFeatureCondition(expr, template, { environmentType: "production" }),
+    ).toBe(true);
+    expect(
+      converter.evaluateFeatureCondition(expr, template, {
+        environmentType: "production",
+        region: "us-east1",
+      }),
+    ).toBe(false);
+    expect(
+      converter.evaluateFeatureCondition(
+        "parameters.environmentType != 'production' || parameters.region == 'us-east1'",
+        template,
+        {},
+      ),
+    ).toBe(true);
+    expect(converter.evaluateFeatureCondition(undefined, template, {})).toBe(true);
+  });
+
+  it("should validate Template with string and conditional feature objects against gateway schema", async () => {
+    const Ajv = (await import("ajv")).default;
+    const fs = await import("fs");
+    const path = await import("path");
+    const schema = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "schema/gateway.schema.1.0.json"), "utf8"),
+    );
+    const ajv = new Ajv({ strict: false });
+    const validate = ajv.compile(schema);
+
+    const validTemplate = {
+      name: "conditional-features-template",
+      type: "template",
+      gateway: "apigee",
+      schemaVersion: "1.0.0",
+      features: [
+        "base-feature",
+        { name: "prod-feature", condition: "parameters.environmentType == 'production'" },
+        { name: "always-on-object-feature" },
+      ],
+    };
+
+    expect(validate(validTemplate)).toBe(true);
+
+    const invalidTemplate = {
+      name: "invalid-features-template",
+      type: "template",
+      gateway: "apigee",
+      schemaVersion: "1.0.0",
+      features: [{ condition: "parameters.env == 'prod'" }],
+    };
+
+    expect(validate(invalidTemplate)).toBe(false);
+  });
+
+  it("should format both string and conditional object features in templateToStringArray", () => {
+    const converter = new ApigeeConverter();
+    const template = new Template();
+    template.name = "display-template";
+    template.features = [
+      "auth-feature",
+      { name: "rate-limit", condition: "parameters.environmentType == 'production'" },
+    ];
+
+    const lines = converter.templateToStringArray(template);
+    expect(lines).toContain("- auth-feature");
+    expect(lines).toContain("- rate-limit (if: parameters.environmentType == 'production')");
+  });
+});
+
 
 

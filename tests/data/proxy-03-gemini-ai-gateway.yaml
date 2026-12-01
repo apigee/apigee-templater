@@ -38,42 +38,61 @@ policies:
   - name: Verify-API-Key
     type: VerifyAPIKey
     content:
-      verifyAPIKey:
+      VerifyAPIKey:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: Verify-API-Key
-        apiKey:
-          ref: request.header.x-api-key
+        DisplayName: Verify-API-Key
+        APIKey:
+          metadata:
+            ref: request.header.x-api-key
   - name: SA-SpikeArrest
     type: SpikeArrest
     content:
-      spikeArrest:
+      SpikeArrest:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: SA-SpikeArrest
-        rate: 50ps
+        DisplayName: SA-SpikeArrest
+        Rate: 50ps
   - name: JS-ExtractAiTokens
     type: Javascript
     content:
-      javascript:
+      Javascript:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
+          timeLimit: "200"
           name: JS-ExtractAiTokens
-        source: |
-          try {
-            var body = JSON.parse(response.content);
-            if (body.usageMetadata) {
-              context.setVariable("ai.promptTokenCount", body.usageMetadata.promptTokenCount || 0);
-              context.setVariable("ai.candidatesTokenCount", body.usageMetadata.candidatesTokenCount || 0);
-              context.setVariable("ai.totalTokenCount", body.usageMetadata.totalTokenCount || 0);
-            }
-          } catch(e) {}
+        DisplayName: JS-ExtractAiTokens
+        Properties: {}
+        ResourceURL: jsc://extract-ai-tokens.js
   - name: DC-AiTelemetry
     type: DataCapture
     content:
-      dataCapture:
+      DataCapture:
         metadata:
+          continueOnError: "true"
+          enabled: "true"
           name: DC-AiTelemetry
-        capture:
-          - collect:
-              metadata:
-                ref: ai.totalTokenCount
-                default: "0"
-            dataCollector: dc_ai_total_tokens
+        DisplayName: DC-AiTelemetry
+        Capture:
+          Collect:
+            metadata:
+              ref: ai.totalTokenCount
+              default: "0"
+          DataCollector: dc_ai_total_tokens
+resources:
+  - name: extract-ai-tokens.js
+    type: jsc
+    content: |-
+      try {
+        var body = JSON.parse(response.content);
+        if (body.usageMetadata) {
+          context.setVariable("ai.promptTokenCount", body.usageMetadata.promptTokenCount || 0);
+          context.setVariable("ai.candidatesTokenCount", body.usageMetadata.candidatesTokenCount || 0);
+          context.setVariable("ai.totalTokenCount", body.usageMetadata.totalTokenCount || 0);
+        }
+      } catch(e) {}

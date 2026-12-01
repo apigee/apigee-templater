@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/apigee/apigee-templater/main/schema/gateway.schema.1.0.json
+gateway: apigee
+schemaVersion: 1.0.0
+name: template-conditional-features
+type: template
+description: Example template demonstrating conditional feature inclusion based on deployment parameters
+parameters:
+  - name: ENVIRONMENT
+    displayName: Deployment Environment
+    description: Target deployment environment (development, staging, production)
+    default: development
+    examples:
+      - development
+      - staging
+      - production
+  - name: ENABLE_CORS
+    displayName: Enable CORS
+    description: Whether to include CORS security headers and preflight handling
+    default: "false"
+    examples:
+      - "true"
+      - "false"
+  - name: REGION
+    displayName: Deployment Region
+    description: Cloud region for deployment
+    default: us-central1
+    examples:
+      - us-central1
+      - europe-west3
+features:
+  - feature-01-api-key-auth.yaml
+  - name: feature-02-rate-limiting.yaml
+    condition: "parameters.ENVIRONMENT == 'production' || parameters.ENVIRONMENT == 'staging'"
+  - name: feature-03-cors-security.yaml
+    condition: "parameters.ENABLE_CORS == 'true' && parameters.REGION != 'restricted'"
+endpoints:
+  - name: default
+    basePath: /v1/conditional
+    routes:
+      - name: default
+        target: default
+targets:
+  - name: default
+    url: https://mocktarget.apigee.net
+tests:
+  - name: "Health Check"
+    path: /v1/conditional
+    method: GET
+    assertions:
+      - response.status == 200

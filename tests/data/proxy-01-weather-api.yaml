@@ -40,18 +40,31 @@ policies:
   - name: Verify-API-Key
     type: VerifyAPIKey
     content:
-      verifyAPIKey:
+      VerifyAPIKey:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: Verify-API-Key
-        apiKey:
-          ref: request.header.x-api-key
+        DisplayName: Verify-API-Key
+        APIKey:
+          metadata:
+            ref: request.header.x-api-key
   - name: JS-TransformResponse
     type: Javascript
     content:
-      javascript:
+      Javascript:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
+          timeLimit: "200"
           name: JS-TransformResponse
-        source: |
-          var payload = JSON.parse(response.content);
-          payload.servedBy = "Apigee X";
-          response.content = JSON.stringify(payload);
+        DisplayName: JS-TransformResponse
+        Properties: {}
+        ResourceURL: jsc://transform-response.js
+resources:
+  - name: transform-response.js
+    type: jsc
+    content: |-
+      var payload = JSON.parse(response.content);
+      payload.servedBy = "Apigee X";
+      response.content = JSON.stringify(payload);

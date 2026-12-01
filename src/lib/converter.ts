@@ -1635,12 +1635,14 @@ export class ApigeeConverter {
       template.features = [];
     }
     let featureIndex = templateFeatures.findIndex((x) => x.name === removeFeature.name);
-    let featurePathIndex = template.features.findIndex(
-      (x) =>
-        x.endsWith(removeFeaturePath) ||
-        x === removeFeaturePath ||
-        path.basename(x, path.extname(x)) === path.basename(removeFeaturePath, path.extname(removeFeaturePath)),
-    );
+    let featurePathIndex = template.features.findIndex((x) => {
+      const fPath = typeof x === "string" ? x : x.name;
+      return (
+        fPath.endsWith(removeFeaturePath) ||
+        fPath === removeFeaturePath ||
+        path.basename(fPath, path.extname(fPath)) === path.basename(removeFeaturePath, path.extname(removeFeaturePath))
+      );
+    });
     if (featurePathIndex != -1) {
       if (featureIndex != -1) templateFeatures.splice(featureIndex, 1);
       template.features.splice(featurePathIndex, 1);
@@ -1673,6 +1675,199 @@ export class ApigeeConverter {
     }
 
     return template;
+  }
+
+  /**
+   * Evaluates a feature condition expression (e.g.
+   * "parameters.environmentType == 'production' && parameters.region == 'europe-west3'")
+   * against template parameter defaults and provided input parameters.
+   */
+  public evaluateFeatureCondition(
+    condition: string | undefined,
+    template: Template,
+    parameters: { [key: string]: string } = {},
+  ): boolean {
+    if (!condition || !condition.trim()) {
+      return true;
+    }
+
+    const paramsContext: Record<string, any> = {};
+    for (const p of template.parameters || []) {
+      if (p.name && p.default !== undefined) {
+        paramsContext[p.name] = p.default;
+      }
+    }
+    for (const [k, v] of Object.entries(parameters || {})) {
+      paramsContext[k] = v;
+    }
+
+    try {
+      const value = this.evalConditionExpr(condition, paramsContext);
+      return Boolean(value);
+    } catch (err: any) {
+      console.error(`Invalid feature condition "${condition}": ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  private evalConditionExpr(expr: string, paramsContext: Record<string, any>): any {
+    let pos = 0;
+    const len = expr.length;
+
+    const skipWs = () => {
+      while (pos < len && /\s/.test(expr[pos]!)) pos++;
+    };
+
+    const matchOp = (ops: string[]): string | undefined => {
+      skipWs();
+      for (const op of ops) {
+        if (expr.startsWith(op, pos)) {
+          pos += op.length;
+          return op;
+        }
+      }
+      return undefined;
+    };
+
+    const parseOr = (): any => {
+      let left = parseAnd();
+      while (matchOp(["||"])) {
+        const right = parseAnd();
+        left = Boolean(left) || Boolean(right);
+      }
+      return left;
+    };
+
+    const parseAnd = (): any => {
+      let left = parseEquality();
+      while (matchOp(["&&"])) {
+        const right = parseEquality();
+        left = Boolean(left) && Boolean(right);
+      }
+      return left;
+    };
+
+    const parseEquality = (): any => {
+      let left = parseRelational();
+      let op: string | undefined;
+      while ((op = matchOp(["===", "!==", "==", "!="]))) {
+        const right = parseRelational();
+        if (op === "===") left = left === right;
+        else if (op === "!==") left = left !== right;
+        else if (op === "==") left = left == right;
+        else left = left != right;
+      }
+      return left;
+    };
+
+    const parseRelational = (): any => {
+      let left = parseUnary();
+      let op: string | undefined;
+      while ((op = matchOp(["<=", ">=", "<", ">"]))) {
+        const right = parseUnary();
+        if (op === "<=") left = left <= right;
+        else if (op === ">=") left = left >= right;
+        else if (op === "<") left = left < right;
+        else left = left > right;
+      }
+      return left;
+    };
+
+    const parseUnary = (): any => {
+      if (matchOp(["!"])) {
+        return !parseUnary();
+      }
+      return parsePrimary();
+    };
+
+    const parseString = (quote: string): string => {
+      pos++; // skip opening quote
+      let out = "";
+      while (pos < len && expr[pos] !== quote) {
+        if (expr[pos] === "\\" && pos + 1 < len) {
+          pos++;
+          out += expr[pos];
+        } else {
+          out += expr[pos];
+        }
+        pos++;
+      }
+      if (pos >= len || expr[pos] !== quote) {
+        throw new Error(`Unterminated string literal`);
+      }
+      pos++; // skip closing quote
+      return out;
+    };
+
+    const parsePrimary = (): any => {
+      skipWs();
+      if (pos >= len) throw new Error("Unexpected end of expression");
+
+      const ch = expr[pos]!;
+      if (ch === "(") {
+        pos++;
+        const val = parseOr();
+        skipWs();
+        if (expr[pos] !== ")") throw new Error("Expected ')'");
+        pos++;
+        return val;
+      }
+
+      if (ch === "'" || ch === '"') {
+        return parseString(ch);
+      }
+
+      const numMatch = expr.slice(pos).match(/^-?\d+(\.\d+)?/);
+      if (numMatch) {
+        pos += numMatch[0].length;
+        return Number(numMatch[0]);
+      }
+
+      const identMatch = expr.slice(pos).match(/^[a-zA-Z_$][a-zA-Z0-9_$]*/);
+      if (!identMatch) {
+        throw new Error(`Unexpected token at position ${pos}: '${expr.slice(pos, pos + 10)}'`);
+      }
+      const ident = identMatch[0];
+      pos += ident.length;
+
+      let current: any;
+      if (ident === "true") current = true;
+      else if (ident === "false") current = false;
+      else if (ident === "null") current = null;
+      else if (ident === "undefined") current = undefined;
+      else if (ident === "parameters") current = paramsContext;
+      else current = paramsContext[ident];
+
+      while (true) {
+        skipWs();
+        if (expr[pos] === ".") {
+          pos++;
+          skipWs();
+          const propMatch = expr.slice(pos).match(/^[a-zA-Z_$][a-zA-Z0-9_$-]*/);
+          if (!propMatch) throw new Error(`Expected property name after '.' at position ${pos}`);
+          pos += propMatch[0].length;
+          current = current != null ? current[propMatch[0]] : undefined;
+        } else if (expr[pos] === "[") {
+          pos++;
+          const key = parseOr();
+          skipWs();
+          if (expr[pos] !== "]") throw new Error("Expected ']'");
+          pos++;
+          current = current != null ? current[String(key)] : undefined;
+        } else {
+          break;
+        }
+      }
+
+      return current;
+    };
+
+    const result = parseOr();
+    skipWs();
+    if (pos < len) {
+      throw new Error(`Unexpected trailing characters at position ${pos}: '${expr.slice(pos)}'`);
+    }
+    return result;
   }
 
   public templateToProxy(
@@ -1851,15 +2046,54 @@ export class ApigeeConverter {
         if (proxyEp.routes.length > 0 && !proxyEp.routes.some((r) => r.target)) {
           proxyEp.routes[0].target = tgName;
         }
-        if (!proxy.targets.find((t) => t.name === tgName)) {
-          proxy.targets.push({
-            name: tgName,
-            url: firstTg.url ?? "",
-            flows: (firstTg as any).flows ? JSON.parse(JSON.stringify((firstTg as any).flows)) : [],
+      }
+      proxy.endpoints.push(proxyEp);
+
+      // Add any additional endpoints from template
+      for (let ep of template.endpoints || []) {
+        if (ep !== firstEp && !proxy.endpoints.find((e) => e.name === ep.name)) {
+          proxy.endpoints.push({
+            name: ep.name,
+            basePath: ep.basePath || "",
+            routes: ep.routes ? JSON.parse(JSON.stringify(ep.routes)) : [],
+            flows: (ep as any).flows ? JSON.parse(JSON.stringify((ep as any).flows)) : [],
           });
         }
       }
-      proxy.endpoints.push(proxyEp);
+
+      // Add all targets from template
+      for (let tg of template.targets || []) {
+        let tgName = tg.name || name;
+        if (!proxy.targets.find((t) => t.name === tgName)) {
+          let extraTarget: ProxyTarget = {
+            name: tgName,
+            url: tg.url ?? "",
+            flows: (tg as any).flows ? JSON.parse(JSON.stringify((tg as any).flows)) : [],
+          };
+          if (tg.auth) extraTarget.auth = tg.auth;
+          if (tg.scopes) extraTarget.scopes = JSON.parse(JSON.stringify(tg.scopes));
+          if (tg.aud) extraTarget.aud = tg.aud;
+          if ((tg as any).faultRules) {
+            extraTarget.faultRules = JSON.parse(JSON.stringify((tg as any).faultRules));
+          }
+          if ((tg as any).defaultFaultRule) {
+            extraTarget.defaultFaultRule = JSON.parse(
+              JSON.stringify((tg as any).defaultFaultRule),
+            );
+          }
+          if ((tg as any).httpTargetConnection) {
+            extraTarget.httpTargetConnection = JSON.parse(
+              JSON.stringify((tg as any).httpTargetConnection),
+            );
+          }
+          if ((tg as any).localTargetConnection) {
+            extraTarget.localTargetConnection = JSON.parse(
+              JSON.stringify((tg as any).localTargetConnection),
+            );
+          }
+          proxy.targets.push(extraTarget);
+        }
+      }
     }
 
     proxy = this.proxyApplyFeatures(proxy, features, parameters);
@@ -1947,7 +2181,11 @@ export class ApigeeConverter {
     if (template.features && template.features.length > 0) {
       result.push(`Features:`);
       for (let feature of template.features) {
-        result.push(`- ${feature}`);
+        if (typeof feature === "string") {
+          result.push(`- ${feature}`);
+        } else {
+          result.push(`- ${feature.name}${feature.condition ? ` (if: ${feature.condition})` : ""}`);
+        }
       }
     } else {
       result.push(`Features: none`);
@@ -3002,6 +3240,33 @@ export class ApigeeConverter {
             "{" + key + "}",
             parameters[key],
           );
+        }
+      }
+    }
+    if (Object.keys(parameters).length > 0) {
+      for (let key of Object.keys(parameters)) {
+        const val = parameters[key];
+        if (val === undefined) continue;
+        const token = "{" + key + "}";
+        for (let t of proxy.targets || []) {
+          if (t.url && t.url.includes(token)) {
+            t.url = t.url.replaceAll(token, val);
+          }
+          if (t.aud && t.aud.includes(token)) {
+            t.aud = t.aud.replaceAll(token, val);
+          }
+          if (
+            t.httpTargetConnection?.URL &&
+            typeof t.httpTargetConnection.URL === "string" &&
+            t.httpTargetConnection.URL.includes(token)
+          ) {
+            t.httpTargetConnection.URL = t.httpTargetConnection.URL.replaceAll(token, val);
+          }
+        }
+        for (let ep of proxy.endpoints || []) {
+          if (ep.basePath && ep.basePath.includes(token)) {
+            ep.basePath = ep.basePath.replaceAll(token, val);
+          }
         }
       }
     }

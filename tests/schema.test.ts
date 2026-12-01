@@ -176,4 +176,39 @@ tests:
     const invalidData = parseYaml.parse(invalidYaml);
     expect(validate1(invalidData)).toBe(false);
   });
+
+  it("should validate template-04-conditional-features.yaml and reject invalid conditional feature objects", () => {
+    const schema1Path = join(__dirname, "../schema/gateway.schema.1.0.json");
+    const schema1Json = JSON.parse(readFileSync(schema1Path, "utf-8"));
+    const ajv1 = new Ajv({ allErrors: true, strict: false });
+    const validate1 = ajv1.compile(schema1Json);
+
+    const templatePath = join(__dirname, "data/template-04-conditional-features.yaml");
+    const templateData = parseYaml.parse(readFileSync(templatePath, "utf-8"));
+    const valid = validate1(templateData);
+    if (!valid) {
+      console.error("Validation errors for template-04-conditional-features.yaml:", validate1.errors);
+    }
+    expect(valid).toBe(true);
+    expect(Array.isArray(templateData.features)).toBe(true);
+    expect(templateData.features[0]).toBe("feature-01-api-key-auth.yaml");
+    expect(templateData.features[1]).toEqual({
+      name: "feature-02-rate-limiting.yaml",
+      condition: "parameters.ENVIRONMENT == 'production' || parameters.ENVIRONMENT == 'staging'",
+    });
+
+    // Missing required `name` on conditional feature object
+    const missingName = {
+      ...templateData,
+      features: [{ condition: "parameters.ENVIRONMENT == 'production'" }],
+    };
+    expect(validate1(missingName)).toBe(false);
+
+    // Additional unknown property on conditional feature object
+    const extraProp = {
+      ...templateData,
+      features: [{ name: "feature-01-api-key-auth.yaml", enabled: true }],
+    };
+    expect(validate1(extraProp)).toBe(false);
+  });
 });

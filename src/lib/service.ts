@@ -9,6 +9,7 @@ import {
   Users,
   Deployment,
   Deployments,
+  Kvm,
   DataCollector,
   DataCollectors,
   ReportMetric,
@@ -272,20 +273,9 @@ export class ApigeeTemplaterService {
   }
 
   private getGithubHeaders(): { [key: string]: string } {
-    const headers: { [key: string]: string } = {
+    return {
       "User-Agent": "apigee-templater",
     };
-    let token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-    if (!token) {
-      try {
-        const { execSync } = require("child_process");
-        token = execSync("gh auth token", { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
-      } catch (e) {}
-    }
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-    return headers;
   }
 
   public getCandidateFilenames(name: string): string[] {
@@ -1075,6 +1065,7 @@ export class ApigeeTemplaterService {
     converter: ApigeeConverter,
     parameters: { [key: string]: string } = {},
     relativeDir?: string,
+    localFeatures: Feature[] = [],
   ): Promise<Proxy | undefined> {
     return new Promise(async (resolve, reject) => {
       let proxy: Proxy | undefined = undefined;
@@ -1084,12 +1075,50 @@ export class ApigeeTemplaterService {
         let features: Feature[] = [];
         if (template.features && Array.isArray(template.features)) {
           for (let templateFeature of template.features) {
-            let loadedFeature = await this.loadFeature(templateFeature, effectiveDir);
+            const featureName =
+              typeof templateFeature === "string" ? templateFeature : templateFeature.name;
+            const condition =
+              typeof templateFeature === "string" ? undefined : templateFeature.condition;
+            if (condition && !converter.evaluateFeatureCondition(condition, template, parameters)) {
+              continue;
+            }
+
+            // Check local/deployment feature overrides first
+            let loadedFeature: Feature | undefined = undefined;
+            if (localFeatures.length > 0) {
+              let lookupName = featureName;
+              let uId = "";
+              if (lookupName.includes(":") && !lookupName.startsWith("http://") && !lookupName.startsWith("https://")) {
+                const parts = lookupName.split(":");
+                if (parts.length === 2) {
+                  uId = parts[0] ?? "";
+                  lookupName = parts[1] ?? lookupName;
+                }
+              }
+              const lookupBase = path.basename(lookupName, path.extname(lookupName));
+              const matchedLocal = localFeatures.find(
+                (lf) =>
+                  lf.name === lookupName ||
+                  lf.yamlName === lookupName ||
+                  lf.name === lookupBase,
+              );
+              if (matchedLocal) {
+                loadedFeature = JSON.parse(JSON.stringify(matchedLocal)) as Feature;
+                if (uId) {
+                  loadedFeature.uid = uId;
+                }
+              }
+            }
+
+            if (!loadedFeature) {
+              loadedFeature = await this.loadFeature(featureName, effectiveDir);
+            }
+
             if (loadedFeature) {
               features.push(loadedFeature);
             } else {
               // abort, could not load feature
-              console.error(`Could not load feature ${templateFeature}.`);
+              console.error(`Could not load feature ${featureName}.`);
               resolve(undefined);
             }
           }
@@ -2707,10 +2736,16 @@ export class ApigeeTemplaterService {
 
     consolidated.proxies = [];
 
-    // 1. Convert templates to compiled proxies
+    // 1. Convert templates to compiled proxies (using deployment features as local overrides)
     for (const t of resolved.templates) {
       const tDir = (t as any)._dir || relativeDir;
-      const tProxy = await this.templateObjectToProxy(t, conv, parameters, tDir);
+      const tProxy = await this.templateObjectToProxy(
+        t,
+        conv,
+        parameters,
+        tDir,
+        resolved.features,
+      );
       if (tProxy) {
         consolidated.proxies.push(tProxy);
       }
@@ -2720,14 +2755,6 @@ export class ApigeeTemplaterService {
     for (const p of resolved.proxies) {
       conv.proxyUpdateParameters(p, parameters);
       consolidated.proxies.push(p);
-    }
-
-    // 3. Standalone features converted to proxies
-    for (const f of resolved.features) {
-      const fProxy = conv.featureToProxy(f, parameters);
-      if (fProxy) {
-        consolidated.proxies.push(fProxy);
-      }
     }
 
     // 4. Products (from deployment and templates)
@@ -3739,6 +3766,158 @@ export class ApigeeTemplaterService {
         resolve(false);
       }
     });
+  }
+
+  /**
+   * Exports a KVM and its entries to Apigee X / hybrid.
+   * Supports environment, proxy, and organization scopes.
+   */
+  public async apigeeKvmExport(
+    kvm: Kvm,
+    apigeeOrg: string,
+    drz: string,
+    token: string,
+    environment?: string,
+  ): Promise<boolean> {
+    if (!kvm || !kvm.name) {
+      console.log(chalk.red.bold.italic(" > Error: KVM name is required for export."));
+      return false;
+    }
+
+    const scope = kvm.type || "environment";
+    const orgBase = `https://apigee${drz ? "." + drz + ".rep" : ""}.googleapis.com/v1/organizations/${encodeURIComponent(apigeeOrg)}`;
+    let baseUrl = "";
+
+    if (scope === "proxy") {
+      if (!kvm.proxy) {
+        console.log(chalk.red.bold.italic(` > Error: Proxy name is required for proxy-scoped KVM '${kvm.name}'.`));
+        return false;
+      }
+      baseUrl = `${orgBase}/apis/${encodeURIComponent(kvm.proxy)}/keyvaluemaps`;
+    } else if (scope === "organization" || scope === "org") {
+      baseUrl = `${orgBase}/keyvaluemaps`;
+    } else {
+      if (!environment) {
+        console.log(chalk.red.bold.italic(` > Error: Environment is required for environment-scoped KVM '${kvm.name}'.`));
+        return false;
+      }
+      baseUrl = `${orgBase}/environments/${encodeURIComponent(environment)}/keyvaluemaps`;
+    }
+
+    // 1. Check if KVM already exists
+    let kvmExists = false;
+    const listResp = await fetch(baseUrl, {
+      headers: {
+        Authorization: token,
+      },
+    });
+    if (listResp.status === 200) {
+      try {
+        const listData = await listResp.json();
+        if (Array.isArray(listData)) {
+          kvmExists = listData.includes(kvm.name);
+        }
+      } catch (e) {}
+    }
+
+    // 2. Create KVM if it does not exist
+    if (!kvmExists) {
+      const createResp = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          Authorization: token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: kvm.name,
+          encrypted: true,
+        }),
+      });
+
+      if (createResp.status !== 200 && createResp.status !== 201 && createResp.status !== 409) {
+        await this.logApiError(`kvm (${kvm.name}) POST`, baseUrl, createResp);
+        return false;
+      }
+    }
+
+    // 3. Upsert KVM entries
+    const entriesUrl = `${baseUrl}/${encodeURIComponent(kvm.name)}/entries`;
+    const existingEntries = new Set<string>();
+    let pageToken: string | undefined = undefined;
+
+    do {
+      const pageUrl = pageToken
+        ? `${entriesUrl}?pageToken=${encodeURIComponent(pageToken)}`
+        : entriesUrl;
+      const entriesResp = await fetch(pageUrl, {
+        headers: {
+          Authorization: token,
+        },
+      });
+      if (entriesResp.status !== 200) {
+        break;
+      }
+      try {
+        const entriesData: any = await entriesResp.json();
+        if (Array.isArray(entriesData?.keyValueEntries)) {
+          for (const entry of entriesData.keyValueEntries) {
+            if (entry?.name) existingEntries.add(entry.name);
+          }
+        }
+        pageToken = entriesData?.nextPageToken;
+      } catch (e) {
+        break;
+      }
+    } while (pageToken);
+
+    let allSucceeded = true;
+    const values = kvm.values || {};
+    for (const [entryKey, entryVal] of Object.entries(values)) {
+      const valueStr = entryVal !== undefined && entryVal !== null ? String(entryVal) : "";
+      const payload = JSON.stringify({ name: entryKey, value: valueStr });
+
+      if (existingEntries.has(entryKey)) {
+        const updateUrl = `${entriesUrl}/${encodeURIComponent(entryKey)}`;
+        const updateResp = await fetch(updateUrl, {
+          method: "PUT",
+          headers: {
+            Authorization: token,
+            "Content-Type": "application/json",
+          },
+          body: payload,
+        });
+        if (updateResp.status !== 200 && updateResp.status !== 201) {
+          await this.logApiError(`kvm (${kvm.name}) entry (${entryKey}) PUT`, updateUrl, updateResp);
+          allSucceeded = false;
+        }
+      } else {
+        let createEntryResp = await fetch(entriesUrl, {
+          method: "POST",
+          headers: {
+            Authorization: token,
+            "Content-Type": "application/json",
+          },
+          body: payload,
+        });
+        if (createEntryResp.status === 409) {
+          const updateUrl = `${entriesUrl}/${encodeURIComponent(entryKey)}`;
+          createEntryResp = await fetch(updateUrl, {
+            method: "PUT",
+            headers: {
+              Authorization: token,
+              "Content-Type": "application/json",
+            },
+            body: payload,
+          });
+        }
+        if (createEntryResp.status !== 200 && createEntryResp.status !== 201) {
+          await this.logApiError(`kvm (${kvm.name}) entry (${entryKey}) POST`, entriesUrl, createEntryResp);
+          allSucceeded = false;
+        }
+      }
+    }
+
+    return allSucceeded;
   }
 
   // --- Custom Report Methods ---

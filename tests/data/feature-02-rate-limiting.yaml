@@ -29,19 +29,26 @@ policies:
   - name: SA-SpikeArrest
     type: SpikeArrest
     content:
-      spikeArrest:
+      SpikeArrest:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: SA-SpikeArrest
-        rate: "{SPIKE_RATE}"
+        DisplayName: SA-SpikeArrest
+        Rate: "{SPIKE_RATE}"
   - name: Q-QuotaLimit
     type: Quota
     content:
-      quota:
+      Quota:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: Q-QuotaLimit
-        allow:
-          count: "{QUOTA_COUNT}"
-        interval: "1"
-        timeUnit: month
-        distributed: "true"
-        synchronous: "true"
+        DisplayName: Q-QuotaLimit
+        Allow:
+          metadata:
+            count: "{QUOTA_COUNT}"
+        Interval: "1"
+        TimeUnit: month
+        Distributed: "true"
+        Synchronous: "true"

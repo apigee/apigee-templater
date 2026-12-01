@@ -288,7 +288,20 @@
         "documentation": { "type": "string" },
         "features": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "condition": { "type": "string" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+              }
+            ]
+          }
         },
         "parameters": {
           "type": "array",

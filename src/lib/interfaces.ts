@@ -1,3 +1,10 @@
+export interface TemplateFeatureConfig {
+  name: string;
+  condition?: string;
+}
+
+export type TemplateFeature = string | TemplateFeatureConfig;
+
 export class Template {
   constructor() {
     this.gateway = "apigee";
@@ -13,7 +20,7 @@ export class Template {
   priority?: number;
   description: string = "";
   serviceAccount?: string;
-  features: string[] = [];
+  features: TemplateFeature[] = [];
   parameters: Parameter[] = [];
   defaultEndpoint?: ProxyEndpoint;
   defaultTarget?: ProxyTarget;

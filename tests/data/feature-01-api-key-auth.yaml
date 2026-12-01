@@ -28,8 +28,12 @@ policies:
   - name: Verify-API-Key
     type: VerifyAPIKey
     content:
-      verifyAPIKey:
+      VerifyAPIKey:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: Verify-API-Key
-        apiKey:
-          ref: request.header.{API_KEY_HEADER}
+        DisplayName: Verify-API-Key
+        APIKey:
+          metadata:
+            ref: request.header.{API_KEY_HEADER}

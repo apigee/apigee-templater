@@ -21,17 +21,21 @@ policies:
   - name: AM-MockResponse
     type: AssignMessage
     content:
-      assignMessage:
+      AssignMessage:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: AM-MockResponse
-        set:
-          payload:
-            contentType: application/json
-            value: |
+        DisplayName: AM-MockResponse
+        Set:
+          Payload:
+            metadata:
+              contentType: application/json
+            _text: |
               {
                 "status": "success",
                 "message": "Hello from Apigee Mock Service",
                 "timestamp": "{system.timestamp}"
               }
-          statusCode: "200"
-          reasonPhrase: OK
+          StatusCode: "200"
+          ReasonPhrase: OK

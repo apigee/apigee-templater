@@ -30,27 +30,39 @@ policies:
   - name: RF-CORSPreflight
     type: RaiseFault
     content:
-      raiseFault:
+      RaiseFault:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: RF-CORSPreflight
-        faultResponse:
-          set:
-            headers:
-              - name: Access-Control-Allow-Origin
-                value: "{ALLOWED_ORIGIN}"
-              - name: Access-Control-Allow-Methods
-                value: GET, POST, PUT, DELETE, OPTIONS
-              - name: Access-Control-Allow-Headers
-                value: Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key
-            statusCode: "200"
-            reasonPhrase: OK
+        DisplayName: RF-CORSPreflight
+        FaultResponse:
+          Set:
+            Headers:
+              Header:
+                - metadata:
+                    name: Access-Control-Allow-Origin
+                  _text: "{ALLOWED_ORIGIN}"
+                - metadata:
+                    name: Access-Control-Allow-Methods
+                  _text: GET, POST, PUT, DELETE, OPTIONS
+                - metadata:
+                    name: Access-Control-Allow-Headers
+                  _text: Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key
+            StatusCode: "200"
+            ReasonPhrase: OK
   - name: AM-AddCORSHeaders
     type: AssignMessage
     content:
-      assignMessage:
+      AssignMessage:
         metadata:
+          continueOnError: "false"
+          enabled: "true"
           name: AM-AddCORSHeaders
-        set:
-          headers:
-            - name: Access-Control-Allow-Origin
-              value: "{ALLOWED_ORIGIN}"
+        DisplayName: AM-AddCORSHeaders
+        Set:
+          Headers:
+            Header:
+              metadata:
+                name: Access-Control-Allow-Origin
+              _text: "{ALLOWED_ORIGIN}"

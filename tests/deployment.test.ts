@@ -816,4 +816,178 @@ kvms:
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.rmSync(deployYamlPath, { force: true });
   });
+
+  it("should export deployment kvms when deploying to an Apigee organization", async () => {
+    const myCli = new cli();
+    const deployYamlPath = path.join(process.cwd(), "tests/tmp-deployment-apigee-kvms.yaml");
+    const origFetch = globalThis.fetch;
+    const requests: Array<{ url: string; method: string; body?: any }> = [];
+
+    const yamlContent = `
+name: deployment-apigee-kvms
+type: deployment
+gateway: apigee
+schemaVersion: 1.0.0
+environments:
+  - eval
+kvms:
+  - name: AI-Demo
+    type: environment
+    values:
+      throttle-europe-west3: "false"
+      lite-model: "google/gemini-3.5-flash-lite"
+      lite-model-percent: ""
+`;
+
+    fs.writeFileSync(deployYamlPath, yamlContent, "utf8");
+
+    globalThis.fetch = (async (url: any, init?: RequestInit) => {
+      const urlStr = String(url);
+      const method = init?.method || "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ url: urlStr, method, body });
+
+      if (method === "GET" && urlStr.endsWith("/environments/eval/keyvaluemaps")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === "GET" && urlStr.endsWith("/environments/eval/keyvaluemaps/AI-Demo/entries")) {
+        return new Response(JSON.stringify({ keyValueEntries: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(body || {}), { status: 200 });
+    }) as any;
+
+    try {
+      await myCli.process([
+        "bun",
+        "apigee-templater.ts",
+        deployYamlPath,
+        "-o",
+        "test-org",
+        "--token",
+        "fake-token",
+        "--no-anim",
+      ]);
+
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.url === "https://apigee.googleapis.com/v1/organizations/test-org/environments/eval/keyvaluemaps" &&
+            r.body.name === "AI-Demo",
+        ),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.url === "https://apigee.googleapis.com/v1/organizations/test-org/environments/eval/keyvaluemaps/AI-Demo/entries" &&
+            r.body.name === "lite-model" &&
+            r.body.value === "google/gemini-3.5-flash-lite",
+        ),
+      ).toBe(true);
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.url === "https://apigee.googleapis.com/v1/organizations/test-org/environments/eval/keyvaluemaps/AI-Demo/entries" &&
+            r.body.name === "lite-model-percent" &&
+            r.body.value === "",
+        ),
+      ).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      fs.rmSync(deployYamlPath, { force: true });
+    }
+  });
+
+  it("should resolve and override template features from deployment.features without deploying them as standalone proxies", async () => {
+    const deployYamlPath = path.join(process.cwd(), "tests/tmp-deployment-feature-override.yaml");
+    const tmpDir = path.join(process.cwd(), "tests/tmp-deployment-feature-override-dir");
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    const diskFeaturePath = path.join(tmpDir, "shared-auth.yaml");
+    fs.writeFileSync(
+      diskFeaturePath,
+      `name: shared-auth
+type: feature
+gateway: apigee
+schemaVersion: 1.0.0
+description: disk version
+policies:
+  - name: Disk-Auth-Policy
+    type: VerifyAPIKey
+    content: {}
+`,
+    );
+
+    const yamlContent = `
+name: deployment-feature-override
+type: deployment
+gateway: apigee
+schemaVersion: 1.0.0
+features:
+  - name: shared-auth
+    type: feature
+    gateway: apigee
+    schemaVersion: 1.0.0
+    description: deployment override version
+    policies:
+      - name: Deployment-Override-Auth-Policy
+        type: VerifyAPIKey
+        content: {}
+  - name: deployment-only-feature
+    type: feature
+    gateway: apigee
+    schemaVersion: 1.0.0
+    description: new local feature defined in deployment
+    policies:
+      - name: Deployment-Local-Policy
+        type: AssignMessage
+        content: {}
+templates:
+  - name: my-template-proxy
+    type: template
+    gateway: apigee
+    schemaVersion: 1.0.0
+    description: template referencing deployment features
+    features:
+      - shared-auth.yaml
+      - deployment-only-feature
+    endpoints:
+      - name: default
+        basePath: /v1/test
+        routes:
+          - name: default
+            target: default
+    targets:
+      - name: default
+        url: https://example.com
+`;
+
+    fs.writeFileSync(deployYamlPath, yamlContent, "utf8");
+
+    try {
+      const loaded = await service.deploymentGet(deployYamlPath);
+      expect(loaded).toBeDefined();
+
+      const consolidated = await service.consolidateDeployment(
+        loaded!,
+        tmpDir,
+        {},
+        converter,
+      );
+
+      // Should only produce the template proxy, NOT standalone proxies for features
+      expect(consolidated.proxies?.length).toBe(1);
+      const builtProxy = consolidated.proxies![0] as any;
+      expect(builtProxy.name).toBe("my-template-proxy");
+      const policyNames = (builtProxy.policies || []).map((p: any) => p.name);
+      expect(policyNames).toContain("Deployment-Override-Auth-Policy");
+      expect(policyNames).toContain("Deployment-Local-Policy");
+      expect(policyNames).not.toContain("Disk-Auth-Policy");
+    } finally {
+      fs.rmSync(deployYamlPath, { force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
